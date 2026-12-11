@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, RefreshCw, Plus, Trash2 } from 'lucide-react'
 import { BACKEND } from '../config'
+import { useUIStore } from '../store/uiStore'
 import './AnalysisResultPlot.css'
 
 /** Generic schema-v1 result contract (no scientific-method-specific fields). */
@@ -19,18 +20,30 @@ type AnalysisSummary = {
   tableSummaries: Array<{ id: string; title: string; rowCount: number }>
 }
 type AnalysisDetail = AnalysisSummary & { tables: AnalysisTable[] }
-type AxisSeries = { id: string; x: string; y: string }
+type AxisSeries = { id: string; x: string; y: string; color?: string; connect?: boolean }
 export type FullDataPlotKind = 'scatter-full' | 'hist-full'
 
 const PLOT_COLORS = ['#38bdf8', '#fbbf24', '#34d399', '#c084fc', '#fb7185', '#7dd3fc', '#f472b6']
-const WIDTH = 900
-const HEIGHT = 410
+type PlotSize = { width: number; height: number }
+type PlotTheme = { background: string; text: string; dim: string; muted: string; grid: string; axis: string }
+const DEFAULT_PLOT_SIZE: PlotSize = { width: 900, height: 410 }
+// Same CSS tokens as the ordinary scatter plot; resolved values also travel with SVG exports.
+function readPlotTheme(): PlotTheme {
+  const css = getComputedStyle(document.documentElement)
+  const value = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback
+  return {
+    background: value('--color-bg', '#060810'),
+    text: value('--color-text', '#dce8f5'),
+    dim: value('--color-text-dim', '#b0c4d8'),
+    muted: value('--color-text-muted', '#7a8fa8'),
+    grid: value('--color-border', '#1c2538'),
+    axis: value('--color-border-strong', '#253348'),
+  }
+}
 const LEFT = 82
 const RIGHT = 28
 const TOP = 26
 const BOTTOM = 67
-const PLOT_WIDTH = WIDTH - LEFT - RIGHT
-const PLOT_HEIGHT = HEIGHT - TOP - BOTTOM
 const MAX_RENDER_POINTS = 6000
 
 /** Display controls shared with the original scatter/histogram plot settings. */
@@ -47,7 +60,7 @@ const DEFAULT_APPEARANCE: FullDataAppearance = {
   xLabel: '', yLabel: '', xMin: '', xMax: '', yMin: '', yMax: '',
   tickCount: 5, tickDecimals: 3, labelSize: 15, tickLabelSize: 13,
   showXAxis: true, showYAxis: true, showTickLabels: true, showGrid: true,
-  backgroundColor: '#10141d', markerColor: '#38bdf8', markerSize: 3.4, opacity: 0.72,
+  backgroundColor: '', markerColor: '#38bdf8', markerSize: 3.4, opacity: 0.72,
   barFillColor: '#38bdf8', barBorderColor: '#10141d', barOpacity: 0.87, binSize: '',
 }
 function appearanceDomain(computed: [number, number], minText: string, maxText: string): [number, number] {
@@ -86,7 +99,9 @@ function closestInitialSeries(table: AnalysisTable): AxisSeries[] {
 }
 
 /** Axis/series are user selections, so these plotters can render ANY schema-v1 numerical tables. */
-function ScatterChart({ table, series, diagonal, appearance: a }: { table: AnalysisTable; series: AxisSeries[]; diagonal: boolean; appearance: FullDataAppearance }) {
+function ScatterChart({ table, series, diagonal, appearance: a, size, theme }: { table: AnalysisTable; series: AxisSeries[]; diagonal: boolean; appearance: FullDataAppearance; size: PlotSize; theme: PlotTheme }) {
+  const WIDTH = size.width, HEIGHT = size.height
+  const PLOT_WIDTH = Math.max(1, WIDTH - LEFT - RIGHT), PLOT_HEIGHT = Math.max(1, HEIGHT - TOP - BOTTOM)
   const columnIndices = new Map(table.columns.map((col, index) => [col.name, index]))
   const plots = series.map((s, idx) => {
     const xi = columnIndices.get(s.x) ?? -1
@@ -97,7 +112,7 @@ function ScatterChart({ table, series, diagonal, appearance: a }: { table: Analy
     })
     // Deterministic thinning only for very large tables; all original rows remain stored.
     const step = Math.max(1, Math.ceil(points.length / MAX_RENDER_POINTS))
-    return { ...s, color: PLOT_COLORS[idx % PLOT_COLORS.length], points: points.filter((_, i) => i % step === 0), total: points.length }
+    return { ...s, color: s.color || PLOT_COLORS[idx % PLOT_COLORS.length], points: points.filter((_, i) => i % step === 0), total: points.length }
   })
   const validPlots = plots.filter(p => p.total > 0)
   if (!validPlots.length) return <div className="full-data-empty">Select numeric X and Y columns with finite values.</div>
@@ -111,25 +126,36 @@ function ScatterChart({ table, series, diagonal, appearance: a }: { table: Analy
   const tickY = Array.from({ length: a.tickCount }, (_, i) => yLo + (yHi - yLo) * (i / (a.tickCount - 1)))
   const referenceStart = Math.max(xLo, yLo)
   const referenceEnd = Math.min(xHi, yHi)
-  return <svg className="full-data-chart" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={`Scatter chart of ${table.title}`} xmlns="http://www.w3.org/2000/svg">
-    <rect width={WIDTH} height={HEIGHT} fill={a.backgroundColor} />
+  return <svg className="full-data-chart" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} width={WIDTH} height={HEIGHT} role="img" aria-label={`Scatter chart of ${table.title}`} xmlns="http://www.w3.org/2000/svg">
+    <rect width={WIDTH} height={HEIGHT} fill={a.backgroundColor || theme.background} />
     {a.showXAxis && tickX.map((t, i) => <g key={`x${i}`}>
-      {a.showGrid && <line x1={px(t)} x2={px(t)} y1={TOP} y2={TOP + PLOT_HEIGHT} stroke="#263349" />}
-      {a.showTickLabels && <text x={px(t)} y={TOP + PLOT_HEIGHT + 24} textAnchor="middle" fill="#aabed2" fontSize={a.tickLabelSize}>{displayTick(t, a.tickDecimals)}</text>}
+      {a.showGrid && <line x1={px(t)} x2={px(t)} y1={TOP} y2={TOP + PLOT_HEIGHT} stroke={theme.grid} />}
+      {a.showTickLabels && <text x={px(t)} y={TOP + PLOT_HEIGHT + 24} textAnchor="middle" fill={theme.muted} fontSize={a.tickLabelSize}>{displayTick(t, a.tickDecimals)}</text>}
     </g>)}
     {a.showYAxis && tickY.map((t, i) => <g key={`y${i}`}>
-      {a.showGrid && <line x1={LEFT} x2={LEFT + PLOT_WIDTH} y1={py(t)} y2={py(t)} stroke="#263349" />}
-      {a.showTickLabels && <text x={LEFT - 10} y={py(t) + 4} textAnchor="end" fill="#aabed2" fontSize={a.tickLabelSize}>{displayTick(t, a.tickDecimals)}</text>}
+      {a.showGrid && <line x1={LEFT} x2={LEFT + PLOT_WIDTH} y1={py(t)} y2={py(t)} stroke={theme.grid} />}
+      {a.showTickLabels && <text x={LEFT - 10} y={py(t) + 4} textAnchor="end" fill={theme.muted} fontSize={a.tickLabelSize}>{displayTick(t, a.tickDecimals)}</text>}
     </g>)}
     {diagonal && referenceEnd >= referenceStart && <line x1={px(referenceStart)} y1={py(referenceStart)} x2={px(referenceEnd)} y2={py(referenceEnd)} stroke="#94a3b8" strokeWidth="2" strokeDasharray="8 6" />}
-    {validPlots.map(p => <g key={p.id} fill={validPlots.length === 1 ? a.markerColor : p.color} opacity={a.opacity}>{p.points.filter(q => q.x >= xLo && q.x <= xHi && q.y >= yLo && q.y <= yHi).map((q, i) => <circle key={i} cx={px(q.x)} cy={py(q.y)} r={a.markerSize}><title>{`${p.x}: ${fmt(q.x)}; ${p.y}: ${fmt(q.y)}`}</title></circle>)}</g>)}
-    {a.showXAxis && <><line x1={LEFT} y1={TOP + PLOT_HEIGHT} x2={LEFT + PLOT_WIDTH} y2={TOP + PLOT_HEIGHT} stroke="#8095aa" /><text x={LEFT + PLOT_WIDTH / 2} y={HEIGHT - 16} textAnchor="middle" fill="#dce8f5" fontSize={a.labelSize}>{a.xLabel || (validPlots.length === 1 ? labelFor(table, validPlots[0].x) : 'X value')}</text></>}
-    {a.showYAxis && <><line x1={LEFT} y1={TOP} x2={LEFT} y2={TOP + PLOT_HEIGHT} stroke="#8095aa" /><text x="20" y={TOP + PLOT_HEIGHT / 2} textAnchor="middle" fill="#dce8f5" fontSize={a.labelSize} transform={`rotate(-90 20 ${TOP + PLOT_HEIGHT / 2})`}>{a.yLabel || (validPlots.length === 1 ? labelFor(table, validPlots[0].y) : 'Y value')}</text></>}
-    <g transform={`translate(${LEFT + 14} ${TOP + 10})`}>{validPlots.map((p, i) => <g key={p.id} transform={`translate(0 ${i * 21})`}><circle cx="5" cy="-4" r="5" fill={validPlots.length === 1 ? a.markerColor : p.color} /><text x="19" fill="#e0eaf5" fontSize="13">{`${p.y} vs ${p.x}`}</text></g>)}{diagonal && <g transform={`translate(0 ${validPlots.length * 21})`}><line x1="0" x2="14" y1="-4" y2="-4" stroke="#94a3b8" strokeDasharray="4 3" /><text x="19" fill="#e0eaf5" fontSize="13">y = x</text></g>}</g>
+    {validPlots.map(p => {
+      const visible = p.points.filter(q => q.x >= xLo && q.x <= xHi && q.y >= yLo && q.y <= yHi)
+      // Lines are meaningful for ordered features/time series; never connect by table-row order.
+      const ordered = p.connect ? [...visible].sort((u, v) => u.x - v.x) : []
+      const path = ordered.map((q, i) => `${i === 0 ? 'M' : 'L'}${px(q.x)},${py(q.y)}`).join(' ')
+      return <g key={p.id} opacity={a.opacity}>
+        {p.connect && ordered.length > 1 && <path d={path} fill="none" stroke={p.color} strokeWidth={1.8} strokeLinejoin="round" strokeLinecap="round" />}
+        {visible.map((q, i) => <circle key={i} cx={px(q.x)} cy={py(q.y)} r={a.markerSize} fill={p.color}><title>{`${p.x}: ${fmt(q.x)}; ${p.y}: ${fmt(q.y)}`}</title></circle>)}
+      </g>
+    })}
+    {a.showXAxis && <><line x1={LEFT} y1={TOP + PLOT_HEIGHT} x2={LEFT + PLOT_WIDTH} y2={TOP + PLOT_HEIGHT} stroke={theme.axis} /><text x={LEFT + PLOT_WIDTH / 2} y={HEIGHT - 16} textAnchor="middle" fill={theme.text} fontSize={a.labelSize}>{a.xLabel || (validPlots.length === 1 ? labelFor(table, validPlots[0].x) : 'X value')}</text></>}
+    {a.showYAxis && <><line x1={LEFT} y1={TOP} x2={LEFT} y2={TOP + PLOT_HEIGHT} stroke={theme.axis} /><text x="20" y={TOP + PLOT_HEIGHT / 2} textAnchor="middle" fill={theme.text} fontSize={a.labelSize} transform={`rotate(-90 20 ${TOP + PLOT_HEIGHT / 2})`}>{a.yLabel || (validPlots.length === 1 ? labelFor(table, validPlots[0].y) : 'Y value')}</text></>}
+    <g transform={`translate(${LEFT + 14} ${TOP + 10})`}>{validPlots.map((p, i) => <g key={p.id} transform={`translate(0 ${i * 21})`}><circle cx="5" cy="-4" r="5" fill={p.color} /><text x="19" fill={theme.text} fontSize="13">{`${p.y} vs ${p.x}`}</text></g>)}{diagonal && <g transform={`translate(0 ${validPlots.length * 21})`}><line x1="0" x2="14" y1="-4" y2="-4" stroke="#94a3b8" strokeDasharray="4 3" /><text x="19" fill={theme.text} fontSize="13">y = x</text></g>}</g>
   </svg>
 }
 
-function HistogramChart({ table, category, values, mode, bins, appearance: a }: { table: AnalysisTable; category: string; values: string[]; mode: 'grouped' | 'frequency'; bins: number; appearance: FullDataAppearance }) {
+function HistogramChart({ table, category, values, mode, bins, appearance: a, size, theme }: { table: AnalysisTable; category: string; values: string[]; mode: 'grouped' | 'frequency'; bins: number; appearance: FullDataAppearance; size: PlotSize; theme: PlotTheme }) {
+  const WIDTH = size.width, HEIGHT = size.height
+  const PLOT_WIDTH = Math.max(1, WIDTH - LEFT - RIGHT), PLOT_HEIGHT = Math.max(1, HEIGHT - TOP - BOTTOM)
   const nameToIndex = new Map(table.columns.map((c, i) => [c.name, i]))
   const cols = values.map(name => ({ name, index: nameToIndex.get(name) ?? -1 })).filter(v => v.index >= 0)
   if (!cols.length) return <div className="full-data-empty">Select one or more numeric series.</div>
@@ -176,11 +202,11 @@ function HistogramChart({ table, category, values, mode, bins, appearance: a }: 
   const barWidth = Math.max(0.8, groupWidth / nSeries)
   const ticks = Array.from({ length: a.tickCount }, (_, i) => yLo + (yHi - yLo) * i / (a.tickCount - 1))
   const stepLabel = Math.ceil(groups.length / 12)
-  return <svg className="full-data-chart" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={`${mode === 'grouped' ? 'Grouped bar' : 'Histogram'} chart of ${table.title}`} xmlns="http://www.w3.org/2000/svg">
-    <rect width={WIDTH} height={HEIGHT} fill={a.backgroundColor} />
+  return <svg className="full-data-chart" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} width={WIDTH} height={HEIGHT} role="img" aria-label={`${mode === 'grouped' ? 'Grouped bar' : 'Histogram'} chart of ${table.title}`} xmlns="http://www.w3.org/2000/svg">
+    <rect width={WIDTH} height={HEIGHT} fill={a.backgroundColor || theme.background} />
     {a.showYAxis && ticks.map((t, i) => <g key={i}>
-      {a.showGrid && <line x1={LEFT} x2={LEFT + PLOT_WIDTH} y1={py(t)} y2={py(t)} stroke="#263349" />}
-      {a.showTickLabels && <text x={LEFT - 10} y={py(t) + 4} textAnchor="end" fill="#aabed2" fontSize={a.tickLabelSize}>{displayTick(t, a.tickDecimals)}</text>}
+      {a.showGrid && <line x1={LEFT} x2={LEFT + PLOT_WIDTH} y1={py(t)} y2={py(t)} stroke={theme.grid} />}
+      {a.showTickLabels && <text x={LEFT - 10} y={py(t) + 4} textAnchor="end" fill={theme.muted} fontSize={a.tickLabelSize}>{displayTick(t, a.tickDecimals)}</text>}
     </g>)}
     {groups.map((g, gi) => <g key={gi}>{g.vals.map((v, si) => {
       if (v === null) return null // A missing measurement is not a zero-height or zero-valued bar.
@@ -190,10 +216,10 @@ function HistogramChart({ table, category, values, mode, bins, appearance: a }: 
       const clippedBottom = Math.max(TOP, Math.min(TOP + PLOT_HEIGHT, Math.max(top, bottom)))
       if (clippedBottom <= clippedTop) return null
       return <rect key={si} x={x} y={clippedTop} width={Math.max(0.75, barWidth - 1.2)} height={clippedBottom - clippedTop} fill={mode === 'frequency' || nSeries === 1 ? a.barFillColor : PLOT_COLORS[si % PLOT_COLORS.length]} stroke={a.barBorderColor} strokeWidth="0.5" opacity={a.barOpacity}><title>{`${g.label}: ${legend[si]} = ${fmt(v)}`}</title></rect>
-    })}{a.showXAxis && a.showTickLabels && gi % stepLabel === 0 && <text x={LEFT + (gi + .5) * barSlot} y={TOP + PLOT_HEIGHT + 20} textAnchor="middle" fill="#aabed2" fontSize={a.tickLabelSize}>{g.label.length > 13 ? `${g.label.slice(0, 12)}…` : g.label}</text>}</g>)}
-    {a.showXAxis && <><line x1={LEFT} y1={py(0)} x2={LEFT + PLOT_WIDTH} y2={py(0)} stroke="#8095aa" /><text x={LEFT + PLOT_WIDTH / 2} y={HEIGHT - 17} textAnchor="middle" fill="#dce8f5" fontSize={a.labelSize}>{a.xLabel || (mode === 'frequency' ? labelFor(table, cols[0].name) : labelFor(table, category))}</text></>}
-    {a.showYAxis && <text x="20" y={TOP + PLOT_HEIGHT / 2} textAnchor="middle" transform={`rotate(-90 20 ${TOP + PLOT_HEIGHT / 2})`} fill="#dce8f5" fontSize={a.labelSize}>{a.yLabel || valueLabel}</text>}
-    <g transform={`translate(${LEFT + 14} ${TOP + 10})`}>{legend.map((name, i) => <g key={name} transform={`translate(0 ${i * 21})`}><rect width="12" height="10" fill={nSeries === 1 ? a.barFillColor : PLOT_COLORS[i % PLOT_COLORS.length]} /><text x="20" y="10" fill="#e0eaf5" fontSize="13">{name}</text></g>)}</g>
+    })}{a.showXAxis && a.showTickLabels && gi % stepLabel === 0 && <text x={LEFT + (gi + .5) * barSlot} y={TOP + PLOT_HEIGHT + 20} textAnchor="middle" fill={theme.muted} fontSize={a.tickLabelSize}>{g.label.length > 13 ? `${g.label.slice(0, 12)}…` : g.label}</text>}</g>)}
+    {a.showXAxis && <><line x1={LEFT} y1={py(0)} x2={LEFT + PLOT_WIDTH} y2={py(0)} stroke={theme.axis} /><text x={LEFT + PLOT_WIDTH / 2} y={HEIGHT - 17} textAnchor="middle" fill={theme.text} fontSize={a.labelSize}>{a.xLabel || (mode === 'frequency' ? labelFor(table, cols[0].name) : labelFor(table, category))}</text></>}
+    {a.showYAxis && <text x="20" y={TOP + PLOT_HEIGHT / 2} textAnchor="middle" transform={`rotate(-90 20 ${TOP + PLOT_HEIGHT / 2})`} fill={theme.text} fontSize={a.labelSize}>{a.yLabel || valueLabel}</text>}
+    <g transform={`translate(${LEFT + 14} ${TOP + 10})`}>{legend.map((name, i) => <g key={name} transform={`translate(0 ${i * 21})`}><rect width="12" height="10" fill={nSeries === 1 ? a.barFillColor : PLOT_COLORS[i % PLOT_COLORS.length]} /><text x="20" y="10" fill={theme.text} fontSize="13">{name}</text></g>)}</g>
   </svg>
 }
 
@@ -232,9 +258,33 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
   const [diagonal, setDiagonal] = useState(initialConfig.diagonal || false)
   const [showConfig, setShowConfig] = useState(initialConfig.showConfig ?? true)
   const [showAppearance, setShowAppearance] = useState(false)
-  const [appearance, setAppearance] = useState<FullDataAppearance>({ ...DEFAULT_APPEARANCE, ...initialConfig.appearance })
+  const [appearance, setAppearance] = useState<FullDataAppearance>(() => {
+    const saved = { ...DEFAULT_APPEARANCE, ...initialConfig.appearance }
+    // Migrate the former hard-coded default so existing saved panels follow the selected theme.
+    if (saved.backgroundColor.toLowerCase() === '#10141d') saved.backgroundColor = ''
+    return saved
+  })
   const changeAppearance = <K extends keyof FullDataAppearance>(key: K, value: FullDataAppearance[K]) => setAppearance(old => ({ ...old, [key]: value }))
   const svgHost = useRef<HTMLDivElement>(null)
+  const theme = useUIStore(state => state.theme)
+  const [plotTheme, setPlotTheme] = useState<PlotTheme>(readPlotTheme)
+  const [plotSize, setPlotSize] = useState<PlotSize>(DEFAULT_PLOT_SIZE)
+  useEffect(() => { setPlotTheme(readPlotTheme()) }, [theme])
+  useEffect(() => {
+    const element = svgHost.current
+    if (!element) return
+    const resize = () => {
+      const rect = element.getBoundingClientRect()
+      if (!rect.width || !rect.height) return
+      const width = Math.max(1, Math.floor(rect.width))
+      const height = Math.max(1, Math.floor(rect.height))
+      setPlotSize(old => old.width === width && old.height === height ? old : { width, height })
+    }
+    const observer = new ResizeObserver(resize)
+    observer.observe(element)
+    resize()
+    return () => observer.disconnect()
+  }, [])
   useEffect(() => {
     try { sessionStorage.setItem(`amc-analysis-plot-${plotId}`, JSON.stringify({ resultId, tableId, series, category, barValues, barMode, binCount, diagonal, showConfig, appearance })) } catch { /* private/locked storage: still works without persistence */ }
   }, [plotId, resultId, tableId, series, category, barValues, barMode, binCount, diagonal, showConfig, appearance])
@@ -278,7 +328,7 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
     setBarValues(previous => previous.length && previous.every(s => numericCols.some(c => c.name === s)) ? previous : numericCols.slice(0, 2).map(c => c.name))
   }, [table, numericCols])
 
-  const changeSeries = useCallback((id: string, key: 'x' | 'y', value: string) => {
+  const changeSeries = useCallback((id: string, key: 'x' | 'y' | 'color' | 'connect', value: string | boolean) => {
     setSeries(old => old.map(s => s.id === id ? { ...s, [key]: value } : s))
   }, [])
   const heading = kind === 'scatter-full' ? '2D Scatter · Full Data' : 'Histogram · Full Data'
@@ -303,12 +353,17 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
       </div>
       {kind === 'scatter-full' && <>
         {series.map((s, i) => <div className="full-data-control-row full-data-series-row" key={s.id}>
-          <span className="full-data-series-indicator" style={{ background: PLOT_COLORS[i % PLOT_COLORS.length] }} />
+          <input className="full-data-series-color" type="color" aria-label={`Color for series ${i + 1}`} title="Click to choose a series color" value={s.color || PLOT_COLORS[i % PLOT_COLORS.length]} onChange={e => changeSeries(s.id, 'color', e.target.value)} />
           <label>X <select value={s.x} onChange={e => changeSeries(s.id, 'x', e.target.value)}>{numericCols.map(c => <option value={c.name} key={c.name}>{c.label || c.name}</option>)}</select></label>
           <label>Y <select value={s.y} onChange={e => changeSeries(s.id, 'y', e.target.value)}>{numericCols.map(c => <option value={c.name} key={c.name}>{c.label || c.name}</option>)}</select></label>
+          <label className="full-data-series-connect" title="Connect in increasing X order (best for ordered data such as feature indices)"><input type="checkbox" checked={!!s.connect} onChange={e => changeSeries(s.id, 'connect', e.target.checked)} /> Line</label>
+          <select className="full-data-series-preset" title="Quick color presets" aria-label={`Color presets for series ${i + 1}`} value={PLOT_COLORS.includes(s.color || PLOT_COLORS[i % PLOT_COLORS.length]) ? (s.color || PLOT_COLORS[i % PLOT_COLORS.length]) : 'custom'} onChange={e => { if (e.target.value !== 'custom') changeSeries(s.id, 'color', e.target.value) }}>
+            {!PLOT_COLORS.includes(s.color || PLOT_COLORS[i % PLOT_COLORS.length]) && <option value="custom">Custom</option>}
+            {PLOT_COLORS.map((color, n) => <option key={color} value={color}>{['Blue', 'Yellow', 'Green', 'Purple', 'Pink', 'Sky', 'Rose'][n]}</option>)}
+          </select>
           <button className="btn-icon" onClick={() => setSeries(old => old.filter(o => o.id !== s.id))} title="Remove series"><Trash2 size={13} /></button>
         </div>)}
-        <div className="full-data-inline"><button className="btn-action" disabled={numericCols.length < 2 || series.length >= 7} onClick={() => setSeries(old => [...old, { id: nextSeriesId(), x: numericCols[0].name, y: numericCols[1].name }])}><Plus size={13} /> Add X/Y series</button><label><input type="checkbox" checked={diagonal} onChange={e => setDiagonal(e.target.checked)} /> Reference y = x</label></div>
+        <div className="full-data-inline"><button className="btn-action" disabled={numericCols.length < 2 || series.length >= 7} onClick={() => setSeries(old => [...old, { id: nextSeriesId(), x: numericCols[0].name, y: numericCols[1].name, color: PLOT_COLORS[old.length % PLOT_COLORS.length], connect: false }])}><Plus size={13} /> Add X/Y series</button><label><input type="checkbox" checked={diagonal} onChange={e => setDiagonal(e.target.checked)} /> Reference y = x</label></div>
       </>}
       {kind === 'hist-full' && <div className="full-data-control-row">
         {barMode === 'grouped' && <label>Category <select value={category} onChange={e => setCategory(e.target.value)}>{table?.columns.map(c => <option key={c.name} value={c.name}>{c.label || c.name}</option>)}</select></label>}
@@ -318,7 +373,8 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
     </div>}
     {showAppearance && <div className="full-data-controls" onMouseDown={e => e.stopPropagation()}>
       <div className="full-data-control-row"><strong>Graphical view</strong>
-        <label>Background <input type="color" value={appearance.backgroundColor} onChange={e => changeAppearance('backgroundColor', e.target.value)} /></label>
+        <label title="When enabled, the background automatically follows the active application theme"><input type="checkbox" checked={!appearance.backgroundColor} onChange={e => changeAppearance('backgroundColor', e.target.checked ? '' : plotTheme.background)} /> Theme background</label>
+        <label>Custom background <input type="color" value={appearance.backgroundColor || plotTheme.background} onChange={e => changeAppearance('backgroundColor', e.target.value)} /></label>
         <label><input type="checkbox" checked={appearance.showXAxis} onChange={e => changeAppearance('showXAxis', e.target.checked)} /> X axis</label>
         <label><input type="checkbox" checked={appearance.showYAxis} onChange={e => changeAppearance('showYAxis', e.target.checked)} /> Y axis</label>
         <label><input type="checkbox" checked={appearance.showGrid} onChange={e => changeAppearance('showGrid', e.target.checked)} /> Grid</label>
@@ -339,7 +395,7 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
         <label>Y max <input type="number" step="any" placeholder="Auto" value={appearance.yMax} onChange={e => changeAppearance('yMax', e.target.value)} /></label>
       </div>
       {kind === 'scatter-full' ? <div className="full-data-control-row"><strong>Markers</strong>
-        <label>Color (single series) <input type="color" value={appearance.markerColor} onChange={e => changeAppearance('markerColor', e.target.value)} /></label>
+        <span className="full-data-control-help">Choose each series color by clicking the colored dot next to X.</span>
         <label>Size <input type="number" min="1" max="24" step="0.5" value={appearance.markerSize} onChange={e => changeAppearance('markerSize', Math.max(1, Math.min(24, Number(e.target.value) || 3.4)))} /></label>
         <label>Opacity <input type="range" min="0.1" max="1" step="0.05" value={appearance.opacity} onChange={e => changeAppearance('opacity', Number(e.target.value))} /></label>
       </div> : <div className="full-data-control-row"><strong>Bars</strong>
@@ -354,7 +410,7 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
       {error && <div className="full-data-empty">{error}. Check the backend and refresh.</div>}
       {!error && loading && <div className="full-data-empty">Loading saved analyses…</div>}
       {!error && !loading && !source && <div className="full-data-empty">No saved analysis results. Create an analysis result through a plugin or POST /analysis-results, then refresh.</div>}
-      {!error && !loading && table && (kind === 'scatter-full' ? <ScatterChart table={table} series={series} diagonal={diagonal} appearance={appearance} /> : <HistogramChart table={table} category={category} values={barValues} mode={barMode} bins={binCount} appearance={appearance} />)}
+      {!error && !loading && table && (kind === 'scatter-full' ? <ScatterChart table={table} series={series} diagonal={diagonal} appearance={appearance} size={plotSize} theme={plotTheme} /> : <HistogramChart table={table} category={category} values={barValues} mode={barMode} bins={binCount} appearance={appearance} size={plotSize} theme={plotTheme} />)}
     </div>
     <div className="full-data-footer"><span>{table ? `${table.rows.length.toLocaleString()} rows · ${table.columns.length} columns` : 'No table selected'}</span>{source && <span title={source.source?.datasetFingerprint || ''}>Source: {source.source?.datasetId || 'not specified'} · {source.createdAt?.slice(0, 10) || ''}</span>}{table && kind === 'scatter-full' && table.rows.length > MAX_RENDER_POINTS && <span>Large series may be thinned for display (full table preserved)</span>}{table && kind === 'hist-full' && barMode === 'grouped' && table.rows.length > 80 && <span>Grouped bars show first 80 rows</span>}</div>
   </div>
