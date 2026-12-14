@@ -35,3 +35,9 @@
 .full-data-series-connect { white-space: nowrap; }
 .full-data-series-connect input { margin: 0; }
 .full-data-control-help { font-size: 12px; color: var(--color-text-muted); }
+
+/* Each grouped-bar series has its own color, hatch and editable legend title. */
+.full-data-bar-series-row { gap: 9px 14px; border-top: 1px solid var(--color-border); padding-top: 6px; }
+.full-data-bar-series-name { color: var(--color-text); font-size: 12px; min-width: 130px; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.full-data-bar-series-row input[type="text"] { width: 145px; }
+.full-data-bar-series-row select { max-width: 170px; min-width: 130px; }

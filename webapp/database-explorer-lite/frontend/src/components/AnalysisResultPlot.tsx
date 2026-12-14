@@ -21,6 +21,17 @@ type AnalysisSummary = {
 }
 type AnalysisDetail = AnalysisSummary & { tables: AnalysisTable[] }
 type AxisSeries = { id: string; x: string; y: string; color?: string; connect?: boolean }
+type BarPattern = 'solid' | 'horizontal' | 'vertical' | 'diagonal' | 'crosshatch' | 'dots'
+type BarSeriesStyle = { label?: string; color?: string; pattern?: BarPattern }
+type BarSeriesStyles = Record<string, BarSeriesStyle>
+const BAR_PATTERNS: Array<{ value: BarPattern; label: string }> = [
+  { value: 'solid', label: 'Solid' },
+  { value: 'horizontal', label: 'Horizontal lines' },
+  { value: 'vertical', label: 'Vertical lines' },
+  { value: 'diagonal', label: 'Diagonal lines' },
+  { value: 'crosshatch', label: 'Crosshatch' },
+  { value: 'dots', label: 'Dots' },
+]
 export type FullDataPlotKind = 'scatter-full' | 'hist-full'
 
 const PLOT_COLORS = ['#38bdf8', '#fbbf24', '#34d399', '#c084fc', '#fb7185', '#7dd3fc', '#f472b6']
@@ -88,6 +99,30 @@ function domain(values: number[], includeZero = false): [number, number] {
   const pad = Math.max((hi - lo) * 0.07, 1e-8)
   return [lo - (includeZero ? 0 : pad), hi + pad]
 }
+function resolveBarStyle(table: AnalysisTable, name: string, index: number, custom?: BarSeriesStyle): Required<BarSeriesStyle> {
+  const fallbackColor = PLOT_COLORS[index % PLOT_COLORS.length]
+  const color = custom?.color && /^#[0-9a-fA-F]{6}$/.test(custom.color) ? custom.color : fallbackColor
+  const pattern = BAR_PATTERNS.some(entry => entry.value === custom?.pattern) ? custom!.pattern! : 'solid'
+  return { color, pattern, label: custom?.label?.trim() || labelFor(table, name) }
+}
+function hatchInk(color: string): string {
+  const rgb = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) / 255)
+  // Use a contrasting pattern so even equal-colored series remain distinguishable.
+  const luminosity = rgb.reduce((sum, channel, i) => sum + (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i], 0)
+  return luminosity > 0.45 ? '#1f2937' : '#ffffff'
+}
+function BarPatternGraphic({ pattern, ink }: { pattern: BarPattern; ink: string }) {
+  if (pattern === 'dots') return <g fill={ink} opacity="0.85"><circle cx="3" cy="3" r="1.2"/><circle cx="9" cy="9" r="1.2"/></g>
+  const lines = {
+    horizontal: 'M0 4 H12 M0 10 H12',
+    vertical: 'M4 0 V12 M10 0 V12',
+    diagonal: 'M-3 12 L9 0 M3 12 L15 0',
+    crosshatch: 'M0 4 H12 M0 10 H12 M4 0 V12 M10 0 V12',
+    solid: '',
+  }[pattern]
+  return <path d={lines} stroke={ink} strokeWidth="1.3" opacity="0.8" fill="none"/>
+}
+
 function labelFor(table: AnalysisTable, name: string): string {
   const col = table.columns.find(c => c.name === name)
   return (col?.label || name) + (col?.unit ? ` (${col.unit})` : '')
@@ -153,14 +188,17 @@ function ScatterChart({ table, series, diagonal, appearance: a, size, theme }: {
   </svg>
 }
 
-function HistogramChart({ table, category, values, mode, bins, appearance: a, size, theme }: { table: AnalysisTable; category: string; values: string[]; mode: 'grouped' | 'frequency'; bins: number; appearance: FullDataAppearance; size: PlotSize; theme: PlotTheme }) {
+function HistogramChart({ table, category, values, mode, bins, appearance: a, barStyles, size, theme }: { table: AnalysisTable; category: string; values: string[]; mode: 'grouped' | 'frequency'; bins: number; appearance: FullDataAppearance; barStyles: BarSeriesStyles; size: PlotSize; theme: PlotTheme }) {
+  const svgId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const WIDTH = size.width, HEIGHT = size.height
   const PLOT_WIDTH = Math.max(1, WIDTH - LEFT - RIGHT), PLOT_HEIGHT = Math.max(1, HEIGHT - TOP - BOTTOM)
   const nameToIndex = new Map(table.columns.map((c, i) => [c.name, i]))
   const cols = values.map(name => ({ name, index: nameToIndex.get(name) ?? -1 })).filter(v => v.index >= 0)
   if (!cols.length) return <div className="full-data-empty">Select one or more numeric series.</div>
   let groups: Array<{ label: string; vals: Array<number | null> }> = []
-  let legend = cols.map(x => x.name)
+  const activeCols = mode === 'frequency' ? cols.slice(0, 1) : cols
+  const activeStyles = activeCols.map((col, i) => resolveBarStyle(table, col.name, i, barStyles[col.name]))
+  const legend = activeStyles.map(style => style.label)
   let valueLabel = 'Value'
   if (mode === 'frequency') {
     const allValues = table.rows.map(row => finiteNumber(row[cols[0].index])).filter((v): v is number => v !== null)
@@ -177,7 +215,6 @@ function HistogramChart({ table, category, values, mode, bins, appearance: a, si
       for (const v of valuesList) counts[Math.min(effectiveBins - 1, Math.floor((v - mn) / step))]++
       groups = counts.map((count, i) => ({ label: `${fmt(mn + i * step)}`, vals: [count] }))
     }
-    legend = [cols[0].name]
     valueLabel = 'Frequency'
   } else {
     const ci = nameToIndex.get(category) ?? -1
@@ -189,7 +226,7 @@ function HistogramChart({ table, category, values, mode, bins, appearance: a, si
     }
   }
   if (!groups.length) return <div className="full-data-empty">This table has no values for the selected configuration.</div>
-  const nSeries = mode === 'frequency' ? 1 : cols.length
+  const nSeries = activeCols.length
   const measurements = groups.flatMap(g => g.vals.filter((v): v is number => v !== null))
   if (!measurements.length) return <div className="full-data-empty">The selected series contain no finite numerical measurements.</div>
   const maxY = Math.max(1e-12, ...measurements.map(n => Math.max(0, n)))
@@ -202,7 +239,12 @@ function HistogramChart({ table, category, values, mode, bins, appearance: a, si
   const barWidth = Math.max(0.8, groupWidth / nSeries)
   const ticks = Array.from({ length: a.tickCount }, (_, i) => yLo + (yHi - yLo) * i / (a.tickCount - 1))
   const stepLabel = Math.ceil(groups.length / 12)
+  const fillFor = (si: number) => activeStyles[si].pattern === 'solid' ? activeStyles[si].color : `url(#${svgId}-hatch-${si})`
   return <svg className="full-data-chart" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} width={WIDTH} height={HEIGHT} role="img" aria-label={`${mode === 'grouped' ? 'Grouped bar' : 'Histogram'} chart of ${table.title}`} xmlns="http://www.w3.org/2000/svg">
+    <defs>{activeStyles.map((style, si) => style.pattern !== 'solid' && <pattern key={si} id={`${svgId}-hatch-${si}`} patternUnits="userSpaceOnUse" width="12" height="12">
+      <rect width="12" height="12" fill={style.color} />
+      <BarPatternGraphic pattern={style.pattern} ink={hatchInk(style.color)} />
+    </pattern>)}</defs>
     <rect width={WIDTH} height={HEIGHT} fill={a.backgroundColor || theme.background} />
     {a.showYAxis && ticks.map((t, i) => <g key={i}>
       {a.showGrid && <line x1={LEFT} x2={LEFT + PLOT_WIDTH} y1={py(t)} y2={py(t)} stroke={theme.grid} />}
@@ -215,15 +257,15 @@ function HistogramChart({ table, category, values, mode, bins, appearance: a, si
       const clippedTop = Math.max(TOP, Math.min(TOP + PLOT_HEIGHT, Math.min(top, bottom)))
       const clippedBottom = Math.max(TOP, Math.min(TOP + PLOT_HEIGHT, Math.max(top, bottom)))
       if (clippedBottom <= clippedTop) return null
-      return <rect key={si} x={x} y={clippedTop} width={Math.max(0.75, barWidth - 1.2)} height={clippedBottom - clippedTop} fill={mode === 'frequency' || nSeries === 1 ? a.barFillColor : PLOT_COLORS[si % PLOT_COLORS.length]} stroke={a.barBorderColor} strokeWidth="0.5" opacity={a.barOpacity}><title>{`${g.label}: ${legend[si]} = ${fmt(v)}`}</title></rect>
+      return <rect key={si} x={x} y={clippedTop} width={Math.max(0.75, barWidth - 1.2)} height={clippedBottom - clippedTop} fill={fillFor(si)} stroke={a.barBorderColor} strokeWidth="0.5" opacity={a.barOpacity}><title>{`${g.label}: ${legend[si]} = ${fmt(v)}`}</title></rect>
     })}{a.showXAxis && a.showTickLabels && gi % stepLabel === 0 && <text x={LEFT + (gi + .5) * barSlot} y={TOP + PLOT_HEIGHT + 20} textAnchor="middle" fill={theme.muted} fontSize={a.tickLabelSize}>{g.label.length > 13 ? `${g.label.slice(0, 12)}…` : g.label}</text>}</g>)}
     {a.showXAxis && <><line x1={LEFT} y1={py(0)} x2={LEFT + PLOT_WIDTH} y2={py(0)} stroke={theme.axis} /><text x={LEFT + PLOT_WIDTH / 2} y={HEIGHT - 17} textAnchor="middle" fill={theme.text} fontSize={a.labelSize}>{a.xLabel || (mode === 'frequency' ? labelFor(table, cols[0].name) : labelFor(table, category))}</text></>}
     {a.showYAxis && <text x="20" y={TOP + PLOT_HEIGHT / 2} textAnchor="middle" transform={`rotate(-90 20 ${TOP + PLOT_HEIGHT / 2})`} fill={theme.text} fontSize={a.labelSize}>{a.yLabel || valueLabel}</text>}
-    <g transform={`translate(${LEFT + 14} ${TOP + 10})`}>{legend.map((name, i) => <g key={name} transform={`translate(0 ${i * 21})`}><rect width="12" height="10" fill={nSeries === 1 ? a.barFillColor : PLOT_COLORS[i % PLOT_COLORS.length]} /><text x="20" y="10" fill={theme.text} fontSize="13">{name}</text></g>)}</g>
+    <g transform={`translate(${LEFT + 14} ${TOP + 10})`}>{legend.map((name, i) => <g key={`${i}-${name}`} transform={`translate(0 ${i * 21})`}><rect width="12" height="10" fill={fillFor(i)} stroke={a.barBorderColor} strokeWidth="0.5" /><text x="20" y="10" fill={theme.text} fontSize="13">{name}</text></g>)}</g>
   </svg>
 }
 
-type PersistedConfig = { resultId: string; tableId: string; series: AxisSeries[]; category: string; barValues: string[]; barMode: 'grouped' | 'frequency'; binCount: number; diagonal: boolean; showConfig: boolean; appearance: FullDataAppearance }
+type PersistedConfig = { resultId: string; tableId: string; series: AxisSeries[]; category: string; barValues: string[]; barStyles?: BarSeriesStyles; barMode: 'grouped' | 'frequency'; binCount: number; diagonal: boolean; showConfig: boolean; appearance: FullDataAppearance }
 function readConfig(plotId: string): Partial<PersistedConfig> {
   try { return JSON.parse(sessionStorage.getItem(`amc-analysis-plot-${plotId}`) || '{}') } catch { return {} }
 }
@@ -253,6 +295,7 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
   const [series, setSeries] = useState<AxisSeries[]>(initialConfig.series || [])
   const [category, setCategory] = useState(initialConfig.category || '')
   const [barValues, setBarValues] = useState<string[]>(initialConfig.barValues || [])
+  const [barStyles, setBarStyles] = useState<BarSeriesStyles>(initialConfig.barStyles && typeof initialConfig.barStyles === 'object' ? initialConfig.barStyles : {})
   const [barMode, setBarMode] = useState<'grouped' | 'frequency'>(initialConfig.barMode || 'grouped')
   const [binCount, setBinCount] = useState(initialConfig.binCount || 12)
   const [diagonal, setDiagonal] = useState(initialConfig.diagonal || false)
@@ -265,6 +308,9 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
     return saved
   })
   const changeAppearance = <K extends keyof FullDataAppearance>(key: K, value: FullDataAppearance[K]) => setAppearance(old => ({ ...old, [key]: value }))
+  const changeBarStyle = (name: string, key: keyof BarSeriesStyle, value: string) => {
+    setBarStyles(old => ({ ...old, [name]: { ...old[name], [key]: value } }))
+  }
   const svgHost = useRef<HTMLDivElement>(null)
   const theme = useUIStore(state => state.theme)
   const [plotTheme, setPlotTheme] = useState<PlotTheme>(readPlotTheme)
@@ -286,8 +332,8 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
     return () => observer.disconnect()
   }, [])
   useEffect(() => {
-    try { sessionStorage.setItem(`amc-analysis-plot-${plotId}`, JSON.stringify({ resultId, tableId, series, category, barValues, barMode, binCount, diagonal, showConfig, appearance })) } catch { /* private/locked storage: still works without persistence */ }
-  }, [plotId, resultId, tableId, series, category, barValues, barMode, binCount, diagonal, showConfig, appearance])
+    try { sessionStorage.setItem(`amc-analysis-plot-${plotId}`, JSON.stringify({ resultId, tableId, series, category, barValues, barStyles, barMode, binCount, diagonal, showConfig, appearance })) } catch { /* private/locked storage: still works without persistence */ }
+  }, [plotId, resultId, tableId, series, category, barValues, barStyles, barMode, binCount, diagonal, showConfig, appearance])
 
   useEffect(() => {
     const abort = new AbortController()
@@ -398,19 +444,30 @@ export default function AnalysisResultPlot({ plotId, kind, onRemove }: { plotId:
         <span className="full-data-control-help">Choose each series color by clicking the colored dot next to X.</span>
         <label>Size <input type="number" min="1" max="24" step="0.5" value={appearance.markerSize} onChange={e => changeAppearance('markerSize', Math.max(1, Math.min(24, Number(e.target.value) || 3.4)))} /></label>
         <label>Opacity <input type="range" min="0.1" max="1" step="0.05" value={appearance.opacity} onChange={e => changeAppearance('opacity', Number(e.target.value))} /></label>
-      </div> : <div className="full-data-control-row"><strong>Bars</strong>
-        <label>Fill (single series) <input type="color" value={appearance.barFillColor} onChange={e => changeAppearance('barFillColor', e.target.value)} /></label>
-        <label>Border <input type="color" value={appearance.barBorderColor} onChange={e => changeAppearance('barBorderColor', e.target.value)} /></label>
-        <label>Opacity <input type="range" min="0.05" max="1" step="0.05" value={appearance.barOpacity} onChange={e => changeAppearance('barOpacity', Number(e.target.value))} /></label>
-        {barMode === 'frequency' && <label>Bin size <input type="number" min="0" step="any" placeholder="Automatic" value={appearance.binSize} onChange={e => changeAppearance('binSize', e.target.value)} /></label>}
-      </div>}
-      <div className="full-data-control-row"><button className="btn-action" onClick={() => setAppearance({ ...DEFAULT_APPEARANCE })}>Reset display settings</button></div>
+      </div> : <>
+        <div className="full-data-control-row"><strong>Bars</strong>
+          <span className="full-data-control-help">Each selected series can have a different color, fill pattern, and legend name.</span>
+          <label>Border <input type="color" value={appearance.barBorderColor} onChange={e => changeAppearance('barBorderColor', e.target.value)} /></label>
+          <label>Opacity <input type="range" min="0.05" max="1" step="0.05" value={appearance.barOpacity} onChange={e => changeAppearance('barOpacity', Number(e.target.value))} /></label>
+          {barMode === 'frequency' && <label>Bin size <input type="number" min="0" step="any" placeholder="Automatic" value={appearance.binSize} onChange={e => changeAppearance('binSize', e.target.value)} /></label>}
+        </div>
+        {table && (barMode === 'frequency' ? barValues.slice(0, 1) : barValues).map((name, i) => {
+          const barStyle = resolveBarStyle(table!, name, i, barStyles[name])
+          return <div className="full-data-control-row full-data-bar-series-row" key={name}>
+            <span className="full-data-bar-series-name" title={name}>{name}</span>
+            <label>Color <input type="color" aria-label={`Fill color for ${name}`} value={barStyle.color} onChange={e => changeBarStyle(name, 'color', e.target.value)} /></label>
+            <label>Pattern <select aria-label={`Fill pattern for ${name}`} value={barStyle.pattern} onChange={e => changeBarStyle(name, 'pattern', e.target.value)}>{BAR_PATTERNS.map(pattern => <option key={pattern.value} value={pattern.value}>{pattern.label}</option>)}</select></label>
+            <label>Legend <input type="text" aria-label={`Legend name for ${name}`} placeholder={labelFor(table!, name)} value={barStyles[name]?.label ?? ''} onChange={e => changeBarStyle(name, 'label', e.target.value)} /></label>
+          </div>
+        })}
+      </>}
+      <div className="full-data-control-row"><button className="btn-action" onClick={() => { setAppearance({ ...DEFAULT_APPEARANCE }); setBarStyles({}) }}>Reset display settings</button></div>
     </div>}
     <div className="full-data-plot" ref={svgHost}>
       {error && <div className="full-data-empty">{error}. Check the backend and refresh.</div>}
       {!error && loading && <div className="full-data-empty">Loading saved analyses…</div>}
       {!error && !loading && !source && <div className="full-data-empty">No saved analysis results. Create an analysis result through a plugin or POST /analysis-results, then refresh.</div>}
-      {!error && !loading && table && (kind === 'scatter-full' ? <ScatterChart table={table} series={series} diagonal={diagonal} appearance={appearance} size={plotSize} theme={plotTheme} /> : <HistogramChart table={table} category={category} values={barValues} mode={barMode} bins={binCount} appearance={appearance} size={plotSize} theme={plotTheme} />)}
+      {!error && !loading && table && (kind === 'scatter-full' ? <ScatterChart table={table} series={series} diagonal={diagonal} appearance={appearance} size={plotSize} theme={plotTheme} /> : <HistogramChart table={table} category={category} values={barValues} mode={barMode} bins={binCount} appearance={appearance} barStyles={barStyles} size={plotSize} theme={plotTheme} />)}
     </div>
     <div className="full-data-footer"><span>{table ? `${table.rows.length.toLocaleString()} rows · ${table.columns.length} columns` : 'No table selected'}</span>{source && <span title={source.source?.datasetFingerprint || ''}>Source: {source.source?.datasetId || 'not specified'} · {source.createdAt?.slice(0, 10) || ''}</span>}{table && kind === 'scatter-full' && table.rows.length > MAX_RENDER_POINTS && <span>Large series may be thinned for display (full table preserved)</span>}{table && kind === 'hist-full' && barMode === 'grouped' && table.rows.length > 80 && <span>Grouped bars show first 80 rows</span>}</div>
   </div>
